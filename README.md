@@ -5,18 +5,21 @@ This repository presents a functional Proof of Competence for the BabyNest proje
 ## Setup and Execution
 
 Install dependencies:
-
+```bash
 pip install -r requirements.txt
+```
 
 Set your Gemini API key:
-
+```bash
 export GEMINI_API_KEY="your_api_key_here"
+```
 
 Ensure a file named `clinical_guidelines.pdf` exists in the same directory.
 
 Run the script:
-
+```bash
 python babynest_rag_poc.py
+```
 
 ## Demonstration
 
