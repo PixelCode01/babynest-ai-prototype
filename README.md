@@ -46,6 +46,7 @@ Options:
 | `--rebuild` | off | Rebuild the index even if it's up to date |
 | `-k` | 3 | Number of chunks to retrieve |
 | `--no-context` | off | Print only the answer |
+| `--retriever` | `gemini` | `keyword` uses offline BM25 search instead of embeddings |
 
 The models can be changed with `GEMINI_MODEL` (default `gemini-3-flash-preview`) and `GEMINI_EMBEDDING_MODEL` (default `models/gemini-embedding-2-preview`). Changing the embedding model rebuilds the index.
 
@@ -70,6 +71,32 @@ The included `clinical_guidelines.pdf` is a short sample document on blood press
 ![Negative query](docs/q4.png)
 
 The last one is the important case. The document says nothing about heart rate, and the model answers that it does not know instead of making something up.
+
+## Evaluation
+
+`evaluate.py` runs the questions in `eval/questions.jsonl` and checks whether the
+retrieved chunks contain the expected phrase (hit@k). Two questions have no
+answer in the PDF; with `--answers` the script also generates answers and checks
+that the model says it doesn't know for those.
+
+```bash
+python evaluate.py -k 1 --chunk-sizes 1000,300,150     # offline, BM25
+python evaluate.py --retriever gemini --answers        # needs GEMINI_API_KEY
+```
+
+Offline results with the keyword retriever and one chunk per question:
+
+| chunk size | chunks | hit@1 | avg context chars |
+| --- | --- | --- | --- |
+| 1000 | 2 | 100% | 763 |
+| 300 | 4 | 90% | 258 |
+| 150 | 10 | 70% | 110 |
+
+Smaller chunks send about a seventh of the text to the model, but at 150
+characters the answer often lands in a neighbouring chunk. With two chunks per
+question all three sizes reach 100%. The sample document is a single page, so
+treat these numbers as a check that the pipeline works rather than a benchmark;
+the script is meant to be pointed at a real guideline PDF and question set.
 
 ## Tests
 

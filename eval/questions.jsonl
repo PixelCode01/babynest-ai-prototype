@@ -1,0 +1,12 @@
+{"question": "What blood pressure reading is considered normal?", "expect": "below 120/80"}
+{"question": "What range counts as elevated blood pressure?", "expect": "120-129 systolic"}
+{"question": "How is hypertension in pregnancy defined?", "expect": "measured on two separate occasions"}
+{"question": "At what reading is hypertension considered severe?", "expect": "160/110"}
+{"question": "What does a severe reading require?", "expect": "immediate medical attention"}
+{"question": "What can persistent readings of 140/90 in the second trimester indicate?", "expect": "gestational hypertension"}
+{"question": "What lifestyle changes are recommended for managing blood pressure?", "expect": "salt restriction"}
+{"question": "When should medication be used?", "expect": "prescribed by a healthcare professional"}
+{"question": "Why does early detection matter?", "expect": "risks to both mother and fetus"}
+{"question": "Which trimester do these guidelines focus on?", "expect": "second trimester"}
+{"question": "What is a normal fetal heart rate?", "unanswerable": true}
+{"question": "How much folic acid should be taken daily?", "unanswerable": true}

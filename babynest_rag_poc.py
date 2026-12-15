@@ -56,7 +56,7 @@ def read_manifest(db_dir):
         return None
 
 
-def load_chunks(pdf_path):
+def load_chunks(pdf_path, chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP):
     from langchain_core.documents import Document
     from langchain_text_splitters import RecursiveCharacterTextSplitter
     from pypdf import PdfReader
@@ -65,7 +65,7 @@ def load_chunks(pdf_path):
         Document(page_content=page.extract_text() or "", metadata={"source": pdf_path, "page": number})
         for number, page in enumerate(PdfReader(pdf_path).pages)
     ]
-    splitter = RecursiveCharacterTextSplitter(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP)
+    splitter = RecursiveCharacterTextSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
     return splitter.split_documents(docs)
 
 
@@ -164,6 +164,8 @@ def parse_args(argv=None):
     parser.add_argument("--db-dir", default=DEFAULT_DB_DIR, help="where the Chroma index is stored")
     parser.add_argument("--rebuild", action="store_true", help="rebuild the index even if it is up to date")
     parser.add_argument("-k", type=int, default=3, help="number of chunks to retrieve (default 3)")
+    parser.add_argument("--retriever", choices=["gemini", "keyword"], default="gemini",
+                        help="gemini embeddings (default) or offline keyword search (BM25)")
     parser.add_argument("--no-context", action="store_true", help="don't print the retrieved chunks")
     return parser.parse_args(argv)
 
@@ -178,8 +180,12 @@ def main(argv=None):
     if args.k < 1:
         sys.exit("-k must be at least 1")
 
-    db = build_vectorstore(args.pdf, args.db_dir, rebuild=args.rebuild)
-    rag = build_chain(db.as_retriever(search_kwargs={"k": args.k}))
+    if args.retriever == "keyword":
+        from keyword_retriever import KeywordRetriever
+        retriever = KeywordRetriever(documents=load_chunks(args.pdf), k=args.k)
+    else:
+        retriever = build_vectorstore(args.pdf, args.db_dir, rebuild=args.rebuild).as_retriever(search_kwargs={"k": args.k})
+    rag = build_chain(retriever)
 
     if args.question:
         print(ask(rag, args.question, not args.no_context))
