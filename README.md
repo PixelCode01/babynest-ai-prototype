@@ -94,7 +94,7 @@ Offline results with the keyword retriever and one chunk per question:
 
 Smaller chunks send about a seventh of the text to the model, but at 150
 characters the answer often lands in a neighbouring chunk. With two chunks per
-question all three sizes reach 100%. The sample document is a single page, so
+question, 1000 and 300 reach 100% and 150 reaches 90%. The sample document is a single page, so
 treat these numbers as a check that the pipeline works rather than a benchmark;
 the script is meant to be pointed at a real guideline PDF and question set.
 
