@@ -1,86 +1,190 @@
+"""Answer clinical questions from a guideline PDF using retrieval-augmented generation.
+
+The PDF is split into chunks, embedded with Gemini and stored in a local Chroma
+database. Each question retrieves the closest chunks and the model is told to
+answer only from them.
+"""
+import argparse
+import hashlib
+import json
 import os
-from langchain_community.document_loaders import PyPDFLoader
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_chroma import Chroma
-from langchain_google_genai import (
-    GoogleGenerativeAIEmbeddings,
-    ChatGoogleGenerativeAI,
-)
-from langchain_classic.chains import create_retrieval_chain
-from langchain_classic.chains.combine_documents import create_stuff_documents_chain
+import sys
+
 from langchain_core.prompts import ChatPromptTemplate
 
+HERE = os.path.dirname(os.path.abspath(__file__))
 
-def build_vectorstore():
-    loader = PyPDFLoader("clinical_guidelines.pdf")
-    docs = loader.load()
+DEFAULT_PDF = os.path.join(HERE, "clinical_guidelines.pdf")
+DEFAULT_DB_DIR = os.path.join(HERE, "chroma_db")
+MANIFEST_NAME = "babynest_manifest.json"
 
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=1000,
-        chunk_overlap=100,
-    )
-    chunks = splitter.split_documents(docs)
+CHAT_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3-flash-preview")
+EMBEDDING_MODEL = os.environ.get("GEMINI_EMBEDDING_MODEL", "models/gemini-embedding-2-preview")
 
-    db = Chroma.from_documents(
-        documents=chunks,
-        embedding=GoogleGenerativeAIEmbeddings(
-            model="models/gemini-embedding-2-preview"
-        ),
-        persist_directory="./chroma_db",
-    )
+CHUNK_SIZE = 1000
+CHUNK_OVERLAP = 100
+
+SYSTEM_PROMPT = (
+    "You are a clinical assistant. Answer strictly using the given context. "
+    "If the answer is not present, say you do not know.\n\n{context}"
+)
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(65536), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def index_manifest(pdf_path, embedding_name):
+    """What the stored index was built from. A mismatch means it is stale."""
+    return {
+        "pdf_sha256": file_sha256(pdf_path),
+        "embedding_model": embedding_name,
+        "chunk_size": CHUNK_SIZE,
+        "chunk_overlap": CHUNK_OVERLAP,
+    }
+
+
+def read_manifest(db_dir):
+    try:
+        with open(os.path.join(db_dir, MANIFEST_NAME)) as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def load_chunks(pdf_path):
+    from langchain_core.documents import Document
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
+    from pypdf import PdfReader
+
+    docs = [
+        Document(page_content=page.extract_text() or "", metadata={"source": pdf_path, "page": number})
+        for number, page in enumerate(PdfReader(pdf_path).pages)
+    ]
+    splitter = RecursiveCharacterTextSplitter(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP)
+    return splitter.split_documents(docs)
+
+
+def default_embeddings():
+    from langchain_google_genai import GoogleGenerativeAIEmbeddings
+
+    return GoogleGenerativeAIEmbeddings(model=EMBEDDING_MODEL)
+
+
+def build_vectorstore(pdf_path=DEFAULT_PDF, db_dir=DEFAULT_DB_DIR, embeddings=None,
+                      embedding_name=EMBEDDING_MODEL, rebuild=False, log=print):
+    """Open the stored index, or build it if it is missing or out of date.
+
+    Earlier versions re-embedded the PDF on every run and added the chunks to the
+    same collection again, so the database filled up with duplicates.
+    """
+    from langchain_chroma import Chroma
+
+    embeddings = embeddings or default_embeddings()
+    manifest = index_manifest(pdf_path, embedding_name)
+
+    if not rebuild and read_manifest(db_dir) == manifest:
+        log(f"Using existing index in {db_dir}")
+        return Chroma(persist_directory=db_dir, embedding_function=embeddings)
+
+    # Clear the old collection through Chroma rather than deleting the folder,
+    # which breaks any client that already has the database open.
+    Chroma(persist_directory=db_dir, embedding_function=embeddings).delete_collection()
+
+    chunks = load_chunks(pdf_path)
+    log(f"Indexing {len(chunks)} chunks from {os.path.basename(pdf_path)}")
+    db = Chroma.from_documents(documents=chunks, embedding=embeddings, persist_directory=db_dir)
+    with open(os.path.join(db_dir, MANIFEST_NAME), "w") as f:
+        json.dump(manifest, f, indent=2)
     return db
 
 
-def build_chain(retriever):
-    llm = ChatGoogleGenerativeAI(
-        model="gemini-3-flash-preview",
-        temperature=0,
-    )
+def default_llm():
+    from langchain_google_genai import ChatGoogleGenerativeAI
 
-    system_prompt = (
-        "You are a clinical assistant. Answer strictly using the given context. "
-        "If the answer is not present, say you do not know.\n\n{context}"
-    )
+    return ChatGoogleGenerativeAI(model=CHAT_MODEL, temperature=0)
+
+
+def build_chain(retriever, llm=None):
+    from langchain_classic.chains import create_retrieval_chain
+    from langchain_classic.chains.combine_documents import create_stuff_documents_chain
 
     prompt = ChatPromptTemplate.from_messages([
-        ("system", system_prompt),
+        ("system", SYSTEM_PROMPT),
         ("human", "{input}"),
     ])
-
-    qa = create_stuff_documents_chain(llm, prompt)
+    qa = create_stuff_documents_chain(llm or default_llm(), prompt)
     return create_retrieval_chain(retriever, qa)
 
 
-def main():
-    if "GOOGLE_API_KEY" not in os.environ and "GEMINI_API_KEY" not in os.environ:
-        raise ValueError("Set GOOGLE_API_KEY or GEMINI_API_KEY in environment")
+def format_result(question, result, show_context=True):
+    lines = [f"Q: {question}", "", f"A: {result['answer']}"]
+    if show_context:
+        lines += ["", "--- context used ---"]
+        for i, doc in enumerate(result["context"], 1):
+            page = doc.metadata.get("page")
+            where = f" (page {page + 1})" if isinstance(page, int) else ""
+            snippet = " ".join(doc.page_content.split())[:200]
+            lines.append(f"[{i}]{where} {snippet}")
+    return "\n".join(lines)
 
-    db = build_vectorstore()
-    retriever = db.as_retriever(search_kwargs={"k": 3})
-    rag = build_chain(retriever)
 
+def ask(rag, question, show_context=True):
+    return format_result(question, rag.invoke({"input": question}), show_context)
+
+
+def interactive(rag, show_context=True):
     while True:
         try:
-            q = input("\nEnter your clinical question (or 'quit' to exit): ")
-            if q.lower() in ['quit', 'exit', 'q']:
-                break
-            if not q.strip():
-                continue
-                
-            res = rag.invoke({"input": q})
-
-            print("\nQ:", q)
-            print("\nA:", res["answer"])
-
-            print("\n--- context used ---")
-            for i, d in enumerate(res["context"]):
-                print(f"\n[{i+1}] {d.page_content[:200]}")
-                
+            question = input("\nEnter your clinical question (or 'quit' to exit): ").strip()
         except (KeyboardInterrupt, EOFError):
-            break
-        except Exception as e:
-            print(f"\nAn error occurred: {e}")
-            break
+            print()
+            return
+        if question.lower() in ("quit", "exit", "q"):
+            return
+        if not question:
+            continue
+        try:
+            print()
+            print(ask(rag, question, show_context))
+        except KeyboardInterrupt:
+            print("\nCancelled.")
+        except Exception as exc:  # network or API errors shouldn't end the session
+            print(f"\nCould not answer that: {exc}")
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("-q", "--question", help="ask one question and exit")
+    parser.add_argument("--pdf", default=DEFAULT_PDF, help="guideline PDF to index")
+    parser.add_argument("--db-dir", default=DEFAULT_DB_DIR, help="where the Chroma index is stored")
+    parser.add_argument("--rebuild", action="store_true", help="rebuild the index even if it is up to date")
+    parser.add_argument("-k", type=int, default=3, help="number of chunks to retrieve (default 3)")
+    parser.add_argument("--no-context", action="store_true", help="don't print the retrieved chunks")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
+
+    if not (os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY")):
+        sys.exit("Set GOOGLE_API_KEY or GEMINI_API_KEY first.")
+    if not os.path.isfile(args.pdf):
+        sys.exit(f"PDF not found: {args.pdf}")
+    if args.k < 1:
+        sys.exit("-k must be at least 1")
+
+    db = build_vectorstore(args.pdf, args.db_dir, rebuild=args.rebuild)
+    rag = build_chain(db.as_retriever(search_kwargs={"k": args.k}))
+
+    if args.question:
+        print(ask(rag, args.question, not args.no_context))
+    else:
+        interactive(rag, not args.no_context)
 
 
 if __name__ == "__main__":
