@@ -1,58 +1,85 @@
-# Architectural Prototype for the AOSSIE BabyNest
+# BabyNest RAG prototype
 
-This repository presents a functional Proof of Competence for the BabyNest project. It implements a Retrieval-Augmented Generation (RAG) pipeline using LangChain, ChromaDB, and Google Gemini to answer clinical questions grounded in medical guidelines.
+A proof of concept I built for the AOSSIE BabyNest project. It answers questions about pregnancy care from a clinical guideline PDF, and only from that PDF: if the answer isn't in the document, it says it doesn't know.
 
-## Setup and Execution
+It uses LangChain, a local Chroma vector store and Google Gemini for both embeddings and answers.
 
-Install dependencies:
+## How it works
+
+1. The PDF is split into overlapping chunks of about 1000 characters.
+2. Each chunk is embedded with Gemini and stored in `chroma_db/`. The index is built once and reused; it is rebuilt automatically when the PDF or the embedding model changes.
+3. For each question, the 3 closest chunks are retrieved and passed to the model with an instruction to answer strictly from them.
+4. The answer is printed along with the chunks it was based on, with page numbers, so you can check it.
+
+A plain LLM answers from whatever it learned in training, which for medical questions can mean a confident wrong answer. Limiting it to retrieved text, and showing that text, makes answers checkable and gives the model a clear way to say "I don't know".
+
+## Setup
+
 ```bash
+python -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
+export GEMINI_API_KEY="your_api_key_here"   # GOOGLE_API_KEY also works
 ```
 
-Set your Gemini API key:
-```bash
-export GEMINI_API_KEY="your_api_key_here"
-```
+## Usage
 
-Ensure a file named `clinical_guidelines.pdf` exists in the same directory.
+Interactive mode:
 
-Run the script:
 ```bash
 python babynest_rag_poc.py
 ```
 
-## Demonstration
+One question:
 
-The system is evaluated using four types of queries:
+```bash
+python babynest_rag_poc.py -q "What blood pressure counts as severe hypertension?"
+```
 
-### 1. Factual Query (Blood Pressure Thresholds)
-![Factual Query](q1.png)
+Options:
 
-### 2. Precision Query (Severe Hypertension)
-![Precision Query](q2.png)
+| Flag | Default | Description |
+| --- | --- | --- |
+| `-q`, `--question` | | Ask one question and exit |
+| `--pdf` | `clinical_guidelines.pdf` | Guideline PDF to index |
+| `--db-dir` | `chroma_db/` | Where the index is stored |
+| `--rebuild` | off | Rebuild the index even if it's up to date |
+| `-k` | 3 | Number of chunks to retrieve |
+| `--no-context` | off | Print only the answer |
 
-### 3. Reasoning Query (Management Precautions)
-![Reasoning Query](q3.png)
+The models can be changed with `GEMINI_MODEL` (default `gemini-3-flash-preview`) and `GEMINI_EMBEDDING_MODEL` (default `models/gemini-embedding-2-preview`). Changing the embedding model rebuilds the index.
 
-### 4. Negative Query (Heart Rate, not present in document)
-![Negative Query](q4.png)
+## Example queries
 
-The final query demonstrates that the system correctly outputs *"I do not know"*, proving that it avoids hallucination when information is absent.
+The included `clinical_guidelines.pdf` is a short sample document on blood pressure management in pregnancy.
 
-## Why this prevents hallucination
+**Factual: blood pressure thresholds**
 
-Traditional LLMs generate answers from internal training data, which can lead to confident but incorrect medical advice.
+![Factual query](docs/q1.png)
 
-This prototype avoids that by:
+**Precision: severe hypertension**
 
-1. Converting clinical guidelines into embeddings stored in ChromaDB
-2. Retrieving only the most relevant chunks for a given query
-3. Restricting the LLM to answer strictly from this retrieved context
+![Precision query](docs/q2.png)
 
-This ensures:
+**Reasoning: management precautions**
 
-* answers are grounded in verified documents
-* missing information is explicitly acknowledged
-* unsafe or fabricated responses are minimized
+![Reasoning query](docs/q3.png)
 
-This architecture directly aligns with BabyNest’s requirement for safe, explainable, and reliable AI-assisted pregnancy care.
+**Not in the document: heart rate**
+
+![Negative query](docs/q4.png)
+
+The last one is the important case. The document says nothing about heart rate, and the model answers that it does not know instead of making something up.
+
+## Tests
+
+```bash
+pip install pytest
+pytest
+```
+
+The tests use fake embeddings and a fake chat model, so they run offline without an API key. They cover PDF chunking, reusing and rebuilding the index, and the retrieval chain.
+
+## Note
+
+This is a prototype for demonstrating the approach. It is not medical advice and should not be used for real clinical decisions.
