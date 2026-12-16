@@ -83,3 +83,27 @@ def test_main_checks_pdf_exists(monkeypatch, tmp_path):
     monkeypatch.setenv("GEMINI_API_KEY", "x")
     with pytest.raises(SystemExit, match="PDF not found"):
         rag.main(["--pdf", str(tmp_path / "missing.pdf")])
+
+
+def test_prompt_numbers_chunks_like_the_printed_context(tmp_path, embeddings):
+    from langchain_core.messages import AIMessage
+    from langchain_core.runnables import RunnableLambda
+
+    prompts = []
+
+    def fake_llm(prompt_value):
+        prompts.append(prompt_value.to_string())
+        return AIMessage(content="Severe hypertension is 160/110 or higher [1].")
+
+    db = build(tmp_path / "db", embeddings)
+    chain = rag.build_chain(db.as_retriever(search_kwargs={"k": 2}), llm=RunnableLambda(fake_llm))
+    out = rag.ask(chain, "What is severe hypertension?")
+
+    prompt = prompts[0]
+    assert "cite the excerpt" in prompt
+    assert "[1] " in prompt and "[2] " in prompt and "[3] " not in prompt
+    assert "A: Severe hypertension is 160/110 or higher [1]." in out
+    # the chunk shown as [1] under "context used" is the one numbered [1] in the prompt
+    shown = out.split("--- context used ---")[1].strip().splitlines()[0]
+    first_words = shown.split(") ", 1)[1][:40]
+    assert "[1] " + " ".join(first_words.split()) in " ".join(prompt.split())

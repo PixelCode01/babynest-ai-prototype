@@ -10,7 +10,9 @@ import json
 import os
 import sys
 
-from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.documents import Document
+from langchain_core.prompts import ChatPromptTemplate, PromptTemplate
+from langchain_core.runnables import RunnableLambda
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -25,9 +27,13 @@ CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 100
 
 SYSTEM_PROMPT = (
-    "You are a clinical assistant. Answer strictly using the given context. "
+    "You are a clinical assistant. Answer strictly using the numbered excerpts below. "
+    "After each statement, cite the excerpt it comes from, like [1] or [1][2]. "
     "If the answer is not present, say you do not know.\n\n{context}"
 )
+# Each chunk goes into the prompt with the same number the CLI prints next to
+# it under "context used", so a citation in the answer points at a visible chunk.
+DOCUMENT_PROMPT = PromptTemplate.from_template("[{ref}] {page_content}")
 
 
 def file_sha256(path):
@@ -109,6 +115,12 @@ def default_llm():
     return ChatGoogleGenerativeAI(model=CHAT_MODEL, temperature=0)
 
 
+def number_chunks(docs):
+    """Copy the retrieved chunks with their citation number (1-based) in metadata["ref"]."""
+    return [Document(page_content=d.page_content, metadata={**d.metadata, "ref": i})
+            for i, d in enumerate(docs, 1)]
+
+
 def build_chain(retriever, llm=None):
     from langchain_classic.chains import create_retrieval_chain
     from langchain_classic.chains.combine_documents import create_stuff_documents_chain
@@ -117,8 +129,9 @@ def build_chain(retriever, llm=None):
         ("system", SYSTEM_PROMPT),
         ("human", "{input}"),
     ])
-    qa = create_stuff_documents_chain(llm or default_llm(), prompt)
-    return create_retrieval_chain(retriever, qa)
+    qa = create_stuff_documents_chain(llm or default_llm(), prompt, document_prompt=DOCUMENT_PROMPT)
+    numbered = RunnableLambda(lambda x: x["input"]) | retriever | RunnableLambda(number_chunks)
+    return create_retrieval_chain(numbered, qa)
 
 
 def format_result(question, result, show_context=True):

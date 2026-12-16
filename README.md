@@ -8,8 +8,8 @@ It uses LangChain, a local Chroma vector store and Google Gemini for both embedd
 
 1. The PDF is split into overlapping chunks of about 1000 characters.
 2. Each chunk is embedded with Gemini and stored in `chroma_db/`. The index is built once and reused; it is rebuilt automatically when the PDF or the embedding model changes.
-3. For each question, the 3 closest chunks are retrieved and passed to the model with an instruction to answer strictly from them.
-4. The answer is printed along with the chunks it was based on, with page numbers, so you can check it.
+3. For each question, the 3 closest chunks are retrieved, numbered, and passed to the model with an instruction to answer strictly from them and cite the chunk behind each statement, like [1].
+4. The answer is printed along with the chunks it was based on, under the same numbers and with page numbers, so each citation can be checked.
 
 A plain LLM answers from whatever it learned in training, which for medical questions can mean a confident wrong answer. Limiting it to retrieved text, and showing that text, makes answers checkable and gives the model a clear way to say "I don't know".
 
