@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import sys
+import uuid
 
 import babynest_rag_poc as rag
 from keyword_retriever import KeywordRetriever
@@ -30,12 +31,16 @@ def load_questions(path):
         return [json.loads(line) for line in f if line.strip()]
 
 
-def make_retriever(kind, chunks, k):
+def make_retriever(kind, chunks, k, embeddings=None):
     if kind == "keyword":
         return KeywordRetriever(documents=chunks, k=k)
     from langchain_chroma import Chroma
 
-    db = Chroma.from_documents(chunks, rag.default_embeddings())  # in memory, not the saved index
+    # In memory, not the saved index. In-memory Chroma clients share one store
+    # within a process, so each chunk size needs its own collection or the
+    # chunks from earlier sizes are searched too.
+    db = Chroma.from_documents(chunks, embeddings or rag.default_embeddings(),
+                               collection_name=f"eval-{uuid.uuid4().hex}")
     return db.as_retriever(search_kwargs={"k": k})
 
 

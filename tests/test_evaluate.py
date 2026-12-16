@@ -51,3 +51,13 @@ def test_gemini_options_need_a_key(monkeypatch):
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     with pytest.raises(SystemExit):
         evaluate.main(["--answers"])
+
+
+def test_each_gemini_run_gets_its_own_collection():
+    from langchain_core.embeddings import DeterministicFakeEmbedding
+
+    embeddings = DeterministicFakeEmbedding(size=16)
+    for size in (1000, 300):
+        chunks = rag.load_chunks(rag.DEFAULT_PDF, chunk_size=size, chunk_overlap=size // 5)
+        retriever = evaluate.make_retriever("gemini", chunks, k=50, embeddings=embeddings)
+        assert len(retriever.invoke("blood pressure")) == len(chunks)
